@@ -1,0 +1,4 @@
+[submodule "SharpNetSH"]
+	path = SharpNetSH
+	url = https://github.com/fartwhif/SharpNetSH.git
+	branch = feature/portproxy
