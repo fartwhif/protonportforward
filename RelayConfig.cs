@@ -21,7 +21,7 @@ namespace protonportforward
 
         public string GetHash()
         {
-            return $"{proto.ToString()}{listenPort}{listenHost}{targetPort}{targetHost}";
+            return $"{proto}{listenPort}{listenHost}{targetPort}{targetHost}";
         }
     }
 }

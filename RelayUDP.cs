@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -9,7 +10,7 @@ using System.Threading;
 
 namespace protonportforward
 {
-    class RelayUDP
+    internal class RelayUDP
     {
         public int listenPort;
         public string listenHost;
@@ -22,16 +23,25 @@ namespace protonportforward
         public static Socket socketRemote = null;
         public static Socket socketApp = null;
 
-        public RelayUDP(RelayConfig cfg)
+        public RelayConfig cfg = null;
+        public ConcurrentDictionary<string, RelayUDP> pool = null;
+        public CancellationTokenSource Exiter = new CancellationTokenSource();
+        public ManualResetEvent DoneExiting = new ManualResetEvent(false);
+        public ManualResetEvent DoneStarting = new ManualResetEvent(false);
+
+        public RelayUDP(RelayConfig cfg, ConcurrentDictionary<string, RelayUDP> relays)
         {
-            this.listenHost = cfg.listenHost;
-            this.listenPort = cfg.listenPort;
-            this.targetHost = cfg.targetHost;
-            this.targetPort = cfg.targetPort;
+            pool = relays;
+            this.cfg = cfg;
+            listenHost = cfg.listenHost;
+            listenPort = cfg.listenPort;
+            targetHost = cfg.targetHost;
+            targetPort = cfg.targetPort;
         }
 
         public void Run()
         {
+            pool[cfg.GetHash()] = this;
             TcpListener server = null;
             try
             {
@@ -49,10 +59,17 @@ namespace protonportforward
                 socketApp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
 
                 int wait = 0;
-                bool a, b, c, d;
+                bool a, b;
+
+                DoneStarting.Set();
                 Stopwatch sw = Stopwatch.StartNew();
                 while (true)
                 {
+                    if (Exiter.IsCancellationRequested)
+                    {
+                        Console.WriteLine($"Shutting down UDP proxy {listenHost}:{listenPort}");
+                        break;
+                    }
                     a = Read(socketRemote, ref epRemote, ForApp);
                     b = Write(socketApp, epApp, ForApp);
                     //c = Read(socketApp, ref epApp, ForRemote);
@@ -64,7 +81,7 @@ namespace protonportforward
                     }
                     else
                     {
-                        wait = Math.Min(1 + wait * 2, 200);
+                        wait = Math.Min(1 + (wait * 2), 200);
                     }
                     if (wait > 0)
                     {
@@ -78,15 +95,21 @@ namespace protonportforward
             }
             finally
             {
-                server.Stop();
+                server?.Stop();
+                DoneStarting.Set();
             }
+            pool[cfg.GetHash()] = null;
+            DoneExiting.Set();
         }
         private bool Read(Socket readFrom, ref IPEndPoint readFrom2, Queue<IEnumerable<byte>> writeTo)
         {
             if (readFrom.Available < 1)
+            {
                 return false;
-            var bytes = new byte[8192];
-            var allBytes = new List<byte>();
+            }
+
+            byte[] bytes = new byte[8192];
+            List<byte> allBytes = new List<byte>();
             EndPoint x = new IPEndPoint(IPAddress.Any, targetPort);
             int i = readFrom.ReceiveFrom(bytes, ref x);
             readFrom2 = CreateIPEndPoint(x.ToString());//todo: this is kinda garbage
@@ -106,7 +129,11 @@ namespace protonportforward
         public static IPEndPoint CreateIPEndPoint(string endPoint)
         {
             string[] ep = endPoint.Split(':');
-            if (ep.Length < 2) throw new FormatException("Invalid endpoint format");
+            if (ep.Length < 2)
+            {
+                throw new FormatException("Invalid endpoint format");
+            }
+
             IPAddress ip;
             if (ep.Length > 2)
             {
@@ -122,22 +149,22 @@ namespace protonportforward
                     throw new FormatException("Invalid ip-adress");
                 }
             }
-            int port;
-            if (!int.TryParse(ep[ep.Length - 1], NumberStyles.None, NumberFormatInfo.CurrentInfo, out port))
-            {
-                throw new FormatException("Invalid port");
-            }
-            return new IPEndPoint(ip, port);
+            return !int.TryParse(ep[ep.Length - 1], NumberStyles.None, NumberFormatInfo.CurrentInfo, out int port)
+                ? throw new FormatException("Invalid port")
+                : new IPEndPoint(ip, port);
         }
 
         private bool Write(Socket writeTo, IPEndPoint writeTo2, Queue<IEnumerable<byte>> readFrom)
         {
             if (readFrom.Count < 1)
+            {
                 return false;
+            }
+
             while (readFrom.Count > 0)
             {
                 int i = 0;
-                var bytes = readFrom.Dequeue().ToArray();
+                byte[] bytes = readFrom.Dequeue().ToArray();
                 while (i < bytes.Length)
                 {
 
